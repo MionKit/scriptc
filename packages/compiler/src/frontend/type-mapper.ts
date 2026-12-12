@@ -4877,6 +4877,8 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     if (errorMetadata) return errorMetadata;
     const brandedPrimitive = mapBrandedPrimitiveIntersection(widened, ctx);
     if (brandedPrimitive) return brandedPrimitive;
+    const brandedCollection = mapBrandedCollectionIntersection(widened, ctx);
+    if (brandedCollection) return brandedCollection;
   }
   // REFINED handle intersections — @types/node's idioms: `ServerResponse<
   // IncomingMessage> & { req: IncomingMessage }` (RequestListener's
@@ -11199,6 +11201,64 @@ function mapBrandedPrimitiveIntersection(widened: ts.Type, ctx: TypeMapperCtx): 
     markerParts++;
   }
   return primitive && markerParts > 0 ? primitive : null;
+}
+
+/** A branded collection (`number[] & { readonly [brand]?: Meta }`, the same
+ * over `Set` and `Map`): every member of the other parts is keyed by a
+ * `declare`d unique symbol, which has no runtime value, so no program can
+ * write or read that member and the value rides the collection's own
+ * representation. The member's value type is never observed, so it may be
+ * any type. Members under any other key, signatures, accessors and class
+ * identities keep the SC2008 refusal. */
+function mapBrandedCollectionIntersection(widened: ts.Type, ctx: TypeMapperCtx): IrType | null {
+  const { checker } = ctx;
+  const ambientSymbolKey = (prop: ts.Symbol): boolean => {
+    const decl = prop.declarations[0];
+    if (
+      decl === undefined ||
+      (prop.flags & (ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor)) !== 0
+    )
+      return false;
+    if (!ts.isPropertySignature(decl) || !ts.isComputedPropertyName(decl.name)) return false;
+    const key = checker.getTypeAtLocation(decl.name.expression);
+    if ((key.flags & ts.TypeFlags.UniqueESSymbol) === 0) return false;
+    const keyDecl = key.getSymbol()?.valueDeclaration;
+    if (keyDecl === undefined || !ts.isVariableDeclaration(keyDecl)) return false;
+    return (
+      (ts.getCombinedModifierFlags(keyDecl) & ts.ModifierFlags.Ambient) !== 0 ||
+      ts.getSourceFileOfNode(keyDecl).isDeclarationFile
+    );
+  };
+  let collection: IrType | null = null;
+  let brandParts = 0;
+  for (const part of ts.constituentTypes(widened)) {
+    const partSym = part.getSymbol();
+    const props = checker.getPropertiesOfType(part);
+    if (
+      (part.flags & ts.TypeFlags.Object) !== 0 &&
+      checker.getCallSignatures(part).length === 0 &&
+      checker.getConstructSignatures(part).length === 0 &&
+      checker.getIndexInfosOfType(part).length === 0 &&
+      (partSym === undefined || (partSym.flags & ts.SymbolFlags.Class) === 0) &&
+      props.length > 0 &&
+      props.every(ambientSymbolKey)
+    ) {
+      brandParts++;
+      continue;
+    }
+    if (collection !== null) return null;
+    const mapped = mapType(part, ctx);
+    if (
+      mapped === null ||
+      (mapped.kind !== "array" &&
+        mapped.kind !== "set" &&
+        mapped.kind !== "map" &&
+        !checker.isTupleType(part))
+    )
+      return null;
+    collection = mapped;
+  }
+  return collection !== null && brandParts > 0 ? collection : null;
 }
 
 /** The T of `NoInfer<T>`: the checker keeps the marker as a substitution
