@@ -4,6 +4,10 @@ All notable changes to scriptc will be documented in this file.
 
 ## Unreleased
 
+### Fixes
+
+- An array, tuple, `Set` or `Map` intersected with members keyed by a `declare`d unique symbol (`number[] & { readonly [brand]?: Meta }`) compiles as the collection itself. These intersections were dynamic slots, and `--strict` refused them (SC2008, SC6104).
+
 <!-- release:start -->
 
 ## 0.5.0
